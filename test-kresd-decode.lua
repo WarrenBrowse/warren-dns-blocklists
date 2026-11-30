@@ -134,4 +134,11 @@ for i = 2, #anchor_calls do
 end
 check('the root KSK-2024 (key tag 38696) is a trust anchor', added['38696'] == true)
 
+-- Loaded modules. `stats` keeps a sampled table of up to 5000 resolved names
+-- for the life of the process; nothing reads it, so it must not be loaded.
+local loaded = {}
+for _, m in ipairs(_G.modules) do loaded[m] = true end
+check('the policy module is loaded', loaded['policy'] == true)
+check('the stats module (a table of resolved names) is not loaded', loaded['stats'] == nil)
+
 print('ALL kresd decode assertions passed (' .. #listeners .. ' listeners, ' .. #rpz_loaded .. ' zones)')

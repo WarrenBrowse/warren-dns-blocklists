@@ -12,8 +12,10 @@
 # rather than going empty.
 #
 # No-log: this script handles only public blocklist data; it never touches
-# user queries. It runs as the knot-resolver user where possible.
+# user queries. On the exits it runs as its own `warren-rpz` account.
 set -euo pipefail
+# One collation for sort and comm, whatever the caller's locale.
+export LC_ALL=C
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCES="${WARREN_DNS_SOURCES:-${HERE}/rpz-sources.conf}"
@@ -23,6 +25,19 @@ CATEGORIES="ads trackers malware adult gambling social"
 # Serial for the SOA: callers may pass a deterministic value; default to a
 # fixed placeholder (kresd reloads on content change, not serial bump).
 SERIAL="${WARREN_DNS_SERIAL:-1}"
+# A category whose new list is under this share of the zone it replaces is
+# kept as it was: a source answering a maintenance page or a moved notice with
+# 200 would otherwise empty the category fleet-wide.
+MIN_KEEP_PERCENT="${WARREN_DNS_MIN_KEEP_PERCENT:-50}"
+# Names no list may block, whatever a third party publishes: Warren's own
+# domains, and shared hosting suffixes whose apex block would take a whole
+# platform down (the zone blocks every listed name AND its subdomains).
+PROTECTED_DOMAINS="warrenbrowse.com warren.ro nimbusmetrics.net
+co.uk org.uk ac.uk gov.uk com.au net.au co.jp co.nz com.br com.cn
+github.io githubusercontent.com gitlab.io pages.dev workers.dev
+amazonaws.com cloudfront.net azurewebsites.net azureedge.net
+blogspot.com appspot.com googleusercontent.com herokuapp.com
+netlify.app vercel.app fastly.net akamaized.net"
 
 log() { echo "warren-dns-refresh: $*" >&2; }
 
@@ -34,7 +49,9 @@ fetch() {
             cat "${HERE}/${url#file://}"
             ;;
         *)
-            curl -fsSL --max-time 60 --retry 2 "$url"
+            # HTTPS only, redirects included, and a size bound.
+            curl -fsSL --proto '=https' --proto-redir '=https' \
+                --max-filesize 104857600 --max-time 60 --retry 2 "$url"
             ;;
     esac
 }
@@ -79,10 +96,23 @@ for cat in $CATEGORIES; do
     fi
 
     sort -u "$domains" -o "$domains"
-    count="$(wc -l <"$domains")"
+    printf '%s\n' "$PROTECTED_DOMAINS" | tr ' ' '\n' | grep -v '^$' | sort -u >"${tmp_root}/protected"
+    comm -23 "$domains" "${tmp_root}/protected" >"${domains}.kept"
+    mv -f "${domains}.kept" "$domains"
+    count="$(wc -l <"$domains" | tr -d ' ')"
     out="${OUT_DIR}/${cat}.rpz"
+    if [ -f "$out" ]; then
+        # Two records (apex and wildcard) per listed name.
+        previous=$(( $(grep -c ' CNAME \.$' "$out" || true) / 2 ))
+        if [ "$previous" -gt 0 ] && [ $((count * 100)) -lt $((previous * MIN_KEEP_PERCENT)) ]; then
+            log "WARN: $cat shrank from $previous to $count domains; keeping existing zone"
+            continue
+        fi
+    fi
     tmp_out="${tmp_root}/${cat}.rpz"
     wrap_rpz <"$domains" >"$tmp_out"
+    # kresd runs under another account than this script and only reads.
+    chmod 0644 "$tmp_out"
     # Atomic replace so kresd never reads a half-written zone.
     mv -f "$tmp_out" "$out"
     log "$cat: $count domains from $nsrc source(s) -> $out"

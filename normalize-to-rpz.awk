@@ -28,6 +28,12 @@ function emit(d) {
     # Validate: a plausible domain: labels of [a-z0-9_-], at least one dot,
     # no slashes/colons (rejects URLs, IPs-as-host garbage, SOA serials).
     if (d !~ /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)+$/) return
+    # DNS bounds: a label over 63 bytes, or a name whose "*." wildcard twin
+    # would pass 253, makes kresd's zone scanner stop at that record and keep
+    # only what it parsed before it, which silently truncates the category.
+    if (length(d) > 251) return
+    nl = split(d, labels, ".")
+    for (li = 1; li <= nl; li++) if (length(labels[li]) > 63) return
     print d
 }
 
